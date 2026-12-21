@@ -94,3 +94,46 @@ python3 src/render.py grid 9x16 30,175,300,470,600,865 build/test.jpg
 Le rendu se fait en **chunks séquentiels** (~300 frames) concaténés puis muxés
 (`ffmpeg -c:v ... -c:a aac -shortest`). Les masters sont encodés en CRF 18 puis
 ré-encodés en CRF 25 pour des livrables partageables (< 15 Mo).
+
+---
+
+## Tutoriels Mobile Money Bénin (`out/tuto_*`)
+
+Deux enregistrements d'écran iPhone de l'app Sako re-montés « façon démo
+produit » (même esprit que la vidéo d'exemple : téléphone sur fond noir,
+zooms doux vers chaque bouton, repère de tap).
+
+| Fichier | Durée | Parcours |
+|---|---|---|
+| `tuto_ajout_9x16.mp4` | 52 s | **Ajouter de l'argent** via MTN MoMo Bénin (réception Bénin → Sako) |
+| `tuto_envoi_9x16.mp4` | 43 s | **Envoyer de l'argent** de Sako vers un numéro MTN MoMo au Bénin |
+| `tuto_*_music.wav` | — | Bande-son originale de chaque tuto |
+
+Traitements (`src/tuto.py`) :
+
+- **Bandeau « SANDBOX » supprimé** : la barre d'état est reconstruite à chaque
+  image (fond échantillonné ligne par ligne, « 9:41 », réseau, wifi, batterie) ;
+  le point rouge d'enregistrement d'écran est aussi effacé de la Dynamic Island.
+- **Flèches** vertes animées sur chaque bouton à toucher, puis point + onde au
+  moment du tap ; traînée pour les défilements.
+- **Caméra** : zoom ×1,24 vers la zone touchée, retour au plan large entre deux
+  actions ; iPhone dessiné en PIL.
+- **Temps morts accélérés** (attente de validation MoMo ×6, hésitations ×3–4).
+- Carton final logo Sako (2 s).
+
+Les gestes (instant, position) sont déclarés dans `CUTS` en haut de
+`src/tuto.py` — pour décaler une flèche, modifier ses coordonnées (écran source
+1320×2868) puis relancer.
+
+Musique (`src/tuto_music.py`) : groove afro-pop léger ~104 BPM (Do majeur,
+I-vi-IV-V), mailloches façon balafon, guitare highlife Karplus-Strong, basse,
+kick doux, shaker ; petits clics sur les taps, carillon sur les succès. 100 %
+synthétisée, libre de droits.
+
+```bash
+bash scripts_tuto.sh            # les deux tutoriels (~4 min sur 4 cœurs)
+bash scripts_tuto.sh envoi      # un seul
+python3 src/tuto.py ajout prev.png --preview 1.5,5.3,7.6   # planche de contrôle
+```
+
+Les rushes sont lus depuis `$SAKO_RUSHES` (dossier contenant les deux MP4 source).
