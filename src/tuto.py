@@ -84,6 +84,14 @@ CUTS = {
         ],
         swipes=[],
         ding=[42.3],
+        # liste « Qui reçoit l'argent ? » : vrais contacts -> contacts fictifs
+        contacts=dict(
+            win=(12.6, 15.4), ref=14.0,
+            rows=[("AD", "Aïcha Dossou", "+2290196452318"),
+                  ("MZ", "Mariam Zinsou", "+2290152873046"),
+                  ("RA", "Rodrigue Akpovi", "+2290167309254"),
+                  ("SG", "Sènami Gbaguidi", "+2290190245871")],
+        ),
     ),
 }
 
@@ -329,6 +337,192 @@ class Camera:
 
 
 # ---------------------------------------------------------------------------
+# contact anonymisation (liste « Qui reçoit l'argent ? »)
+# ---------------------------------------------------------------------------
+SORA = os.path.join(ROOT, "assets", "Sora.ttf")
+
+
+def sora(size, weight):
+    f = ImageFont.truetype(SORA, size)
+    f.set_variation_by_axes([weight])
+    return f
+
+
+class ContactPatch:
+    """Repaints the 4 contact rows with fictitious names / numbers.
+
+    A clean reference of the static page is patched once; on every frame of
+    the window the page offset is found (vertical slide-up on entry,
+    horizontal push on exit), the part of the page still visible is
+    determined, and the patched pixels are pasted at that offset."""
+    CX, CY0, PITCH = 147, 965, 182.67
+    NAME_X, NUM_X = 242, 306
+
+    def __init__(self, path, cfg):
+        self.win = cfg["win"]
+        rd = Reader(path, cfg["ref"] - 0.02)
+        ref = rd.get(cfg["ref"])
+        rd.p.kill()
+        self.ref = ref.astype(np.float32)
+        self.gref = self.ref.mean(2)
+        self.gref4 = self.gref[::4, ::4]
+        img = Image.fromarray(ref)
+        mask = Image.new("L", (SW, SH), 0)
+        dm = ImageDraw.Draw(mask)
+        ss = 3
+        f_name, f_num, f_ini = sora(41, 600), sora(35, 300), sora(36, 700)
+        for i, (ini, name, num) in enumerate(cfg["rows"]):
+            cy = int(round(self.CY0 + i * self.PITCH))
+            col = tuple(int(v) for v in ref[cy, self.CX - 48])
+            # avatar: repaint inner disc (same colour) + new initials, supersampled
+            R = 58
+            tile = Image.new("RGB", (2 * R * ss, 2 * R * ss), (255, 255, 255))
+            tile.paste(img.crop((self.CX - R, cy - R, self.CX + R, cy + R)).resize(tile.size, Image.BICUBIC))
+            td = ImageDraw.Draw(tile)
+            td.ellipse([(R - 47) * ss, (R - 47) * ss, (R + 47) * ss, (R + 47) * ss], fill=col)
+            td.text((R * ss, R * ss + 1), ini, font=sora(36 * ss, 700), fill=(255, 255, 255), anchor="mm")
+            img.paste(tile.resize((2 * R, 2 * R), Image.LANCZOS), (self.CX - R, cy - R))
+            dm.ellipse([self.CX - 48, cy - 48, self.CX + 48, cy + 48], fill=255)
+            # name + number: clear, then redraw at the original baselines
+            d = ImageDraw.Draw(img)
+            d.rectangle([236, cy - 52, 1090, cy + 8], fill=(255, 255, 255))
+            d.rectangle([298, cy + 12, 1090, cy + 54], fill=(255, 255, 255))
+            d.text((self.NAME_X, cy - 13), name, font=f_name, fill=(16, 16, 18), anchor="ls")
+            d.text((self.NUM_X, cy + 45), num, font=f_num, fill=(112, 112, 115), anchor="ls")
+            dm.rectangle([236, cy - 52, 1090, cy + 8], fill=255)
+            dm.rectangle([298, cy + 12, 1090, cy + 54], fill=255)
+        self.patched = np.asarray(img).astype(np.float32)
+        self.mask = np.asarray(mask) > 0
+        ys, xs = np.nonzero(self.mask)
+        self.box = (xs.min(), ys.min(), xs.max() + 1, ys.max() + 1)
+
+    def _offset(self, g, push, t_src=0.0):
+        """Page offset (dx, dy) or None. push=False: modal slide-up (dy>=0);
+        push=True: navigation push (dx<=0). A match is accepted only if it
+        explains most of the page's own contrast (ratio test)."""
+        g4 = g[::4, ::4]
+        H4, W4 = g4.shape
+        best = (1e9, 0, 0, 1.0)
+        r0, r1 = 95, 430                     # reference rows (1/4 scale)
+
+        def null(ref):
+            return float(np.abs(ref - np.median(ref)).mean()) + 1e-3
+
+        if not push:
+            for d in range(-2, 450):         # page shifted down by 4*d
+                a0, a1 = r0, min(r1, H4 - d)
+                if a1 - a0 < 40:
+                    break
+                ref = self.gref4[a0:a1]
+                e = np.abs(g4[a0 + d:a1 + d] - ref).mean()
+                if e < best[0]:
+                    best = (e, 0, 4 * d, null(ref))
+        else:
+            # navigation push: the page slides left by up to a third of the
+            # width (iOS parallax) and only a thin strip stays visible at the
+            # end, so match a 40 px strip at full res with normalised
+            # correlation (insensitive to the dimming of the outgoing page)
+            rows = np.arange(380, 1700, 2)
+            a = g[rows][:, 0:40]
+            a = a - a.mean()
+            na = np.sqrt((a * a).sum()) + 1e-6
+            bc, bx = -1.0, 0
+            for x in range(0, 1000, 2):
+                b = self.gref[rows][:, x:x + 40]
+                b = b - b.mean()
+                c = float((a * b).sum() / (na * (np.sqrt((b * b).sum()) + 1e-6)))
+                if c > bc:
+                    bc, bx = c, x
+            if bc >= 0.85:
+                return -bx, 0
+            if t_src >= 14.65:             # end of the push: page parked at -W/3
+                return (-bx if 400 <= bx <= 460 else -440), 0
+            return None
+        e, dx, dy, en = best
+        if e > 7 or e > 0.5 * en:
+            return None
+        # refine at full resolution
+        rows = slice(420, 1700, 2)
+        best = (1e9, dx, dy)
+        for ddx in range(-4, 5) if dx else (0,):
+            for ddy in range(-4, 5) if dy or not dx else (0,):
+                X, Y = dx + ddx, dy + ddy
+                if X > 0:
+                    continue
+                cols = slice(0, 120) if X else slice(0, SW)
+                src_rows = np.arange(420, 1700, 2)
+                fr_rows = src_rows + Y
+                ok = (fr_rows >= 0) & (fr_rows < SH)
+                if ok.sum() < 50:
+                    continue
+                c0 = -X
+                ref_part = self.gref[src_rows[ok]][:, c0 + cols.start:c0 + cols.stop]
+                fr_part = g[fr_rows[ok]][:, cols.start:cols.stop][:, :ref_part.shape[1]]
+                e = np.abs(fr_part - ref_part).mean()
+                if e < best[0]:
+                    best = (e, X, Y)
+        return best[1], best[2]
+
+    def apply(self, fr, t_src):
+        if not (self.win[0] <= t_src <= self.win[1]):
+            return
+        g = fr.astype(np.float32).mean(2)
+        off = self._offset(g, push=t_src > 14.2, t_src=t_src)
+        if off is None:
+            return
+        dx, dy = off
+        x0, y0, x1, y1 = self.box
+        # destination rectangle in the frame
+        X0, Y0, X1, Y1 = x0 + dx, y0 + dy, x1 + dx, y1 + dy
+        cx0, cy0, cx1, cy1 = max(0, X0), max(0, Y0), min(SW, X1), min(SH, Y1)
+        if cx1 <= cx0 or cy1 <= cy0:
+            return
+        colgain = None
+        if dx < 0:
+            # width of the outgoing page still visible: 16 px column blocks
+            # are compared with the reference (normalised correlation); the
+            # first textured block that no longer matches marks the edge of
+            # the incoming page sliding over it
+            rows = np.arange(380, 1700, 2)
+            vis_w = SW + dx
+            x_in = vis_w
+            for bx in range(0, vis_w - 15, 16):
+                A = g[rows][:, bx:bx + 16]
+                B = self.gref[rows][:, bx - dx:bx - dx + 16]
+                if B.std() < 4:
+                    continue
+                A0, B0 = A - A.mean(), B - B.mean()
+                c = (A0 * B0).sum() / (np.sqrt((A0 * A0).sum() * (B0 * B0).sum()) + 1e-6)
+                if c < 0.6:
+                    x_in = bx
+                    break
+            cx1 = min(cx1, x_in)
+            if cx1 <= cx0:
+                return
+            # per-column brightness (the outgoing page is dimmed / shadowed)
+            G = g[rows][:, cx0:cx1]
+            R = self.gref[rows][:, cx0 - dx:cx1 - dx]
+            bgm = R > 245
+            ratio = np.where(bgm, G / np.maximum(R, 1), np.nan)
+            colgain = np.nanmedian(ratio, axis=0)
+            colgain = np.where(np.isnan(colgain), np.nanmedian(colgain), colgain)
+        sl_f = (slice(cy0, cy1), slice(cx0, cx1))
+        sl_r = (slice(cy0 - dy, cy1 - dy), slice(cx0 - dx, cx1 - dx))
+        m = self.mask[sl_r]
+        refp = self.ref[sl_r]
+        cur = fr[sl_f].astype(np.float32)
+        bg = refp.mean(2) > 250
+        sel = bg & m
+        if colgain is not None:
+            gain = colgain[None, :, None]
+        else:
+            gain = float(np.median(cur.mean(2)[sel] / 255.0)) if sel.sum() > 100 else 1.0
+        new = np.clip(self.patched[sl_r] * gain, 0, 255)
+        cur[m] = new[m]
+        fr[sl_f] = cur.astype(np.uint8)
+
+
+# ---------------------------------------------------------------------------
 # renderer
 # ---------------------------------------------------------------------------
 class Reader:
@@ -374,6 +568,7 @@ class Renderer:
         self.cam = Camera(self.taps, self.main_dur)
         self.bg = Image.fromarray(background())
         self.logo = Image.open(os.path.join(ROOT, "assets", "logo_sako_blanc.png")).convert("RGBA")
+        self.contacts = ContactPatch(self.path, cfg["contacts"]) if "contacts" in cfg else None
 
     def events(self):
         return dict(duration=round(self.dur, 3), main=round(self.main_dur, 3),
@@ -441,7 +636,9 @@ class Renderer:
                 can.alpha_composite(spr, (int(px - R), int(py - R)))
 
     # -- frames -------------------------------------------------------------
-    def phone_frame(self, src_rgb):
+    def phone_frame(self, src_rgb, t_src=None):
+        if self.contacts is not None and t_src is not None:
+            self.contacts.apply(src_rgb, t_src)
         bar = clean_statusbar(src_rgb)
         scr = Image.fromarray(src_rgb)
         scr.paste(bar, (0, 0), bar)
@@ -501,8 +698,8 @@ class Renderer:
         last = None
         for i, t in enumerate(ts):
             if t < self.main_dur:
-                src = rd.get(min(self.warp.to_src(t), self.sdur))
-                last = self.compose(self.phone_frame(src), t)
+                ts_ = min(self.warp.to_src(t), self.sdur)
+                last = self.compose(self.phone_frame(rd.get(ts_), ts_), t)
                 fr = last
             else:
                 if last is None:
@@ -521,7 +718,8 @@ class Renderer:
         for t in times:
             if t < self.main_dur:
                 rd = Reader(self.path, self.warp.to_src(t) - 0.02)
-                fr = self.compose(self.phone_frame(rd.get(self.warp.to_src(t))), t)
+                ts_ = self.warp.to_src(t)
+                fr = self.compose(self.phone_frame(rd.get(ts_), ts_), t)
                 rd.p.kill()
             else:
                 rd = Reader(self.path, self.sdur - 0.3)

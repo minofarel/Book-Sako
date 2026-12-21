@@ -120,6 +120,13 @@ Traitements (`src/tuto.py`) :
   actions ; iPhone dessiné en PIL.
 - **Temps morts accélérés** (attente de validation MoMo ×6, hésitations ×3–4).
 - Carton final logo Sako (2 s).
+- **Contacts anonymisés** (tuto envoi) : dans la liste « Qui reçoit l'argent ? »,
+  les 4 vrais contacts sont remplacés par des contacts fictifs (Aïcha Dossou,
+  Mariam Zinsou, Rodrigue Akpovi, Sènami Gbaguidi, numéros +229 fictifs),
+  redessinés en Sora aux mêmes taille/graisse/couleur, initiales des pastilles
+  comprises. Le remplacement suit aussi les animations d'entrée (feuille qui
+  monte) et de sortie (push iOS) : décalage retrouvé par corrélation, partie
+  encore visible de la page détectée colonne par colonne (`ContactPatch`).
 
 Les gestes (instant, position) sont déclarés dans `CUTS` en haut de
 `src/tuto.py` — pour décaler une flèche, modifier ses coordonnées (écran source
